@@ -2,6 +2,12 @@ import { MODULE_BY_KEY } from '@/data/modules'
 import { allRows, listRows, resetRows, saveRows } from '@/data/local-store'
 import type { ActionResult, EntryRow, ModuleMeta, OverviewResult, PageResult } from '@/data/types'
 import { domainFor } from '@/domain'
+import {
+  linkHandoverTodos,
+  onArchiveRegistered,
+  onArchiveWithdrawn,
+} from './delivery-service'
+import { evaluateHandover, formatTimestamp } from '@/domain/delivery'
 
 // 会写进数据的「往回走」动作：命中就把这条记录标成异常态，看板上能一眼看出来。
 const NEGATIVE_ACTIONS = ['撤回', '撤销', '作废', '拒绝', '驳回', '停用', '忽略', '下线', '回滚']
@@ -25,7 +31,12 @@ export function filterRows(rows: EntryRow[], filters: Record<string, string>): E
 }
 
 export function listEntries(key: string, filters: Record<string, string> = {}): PageResult {
-  const matched = filterRows(listRows(key), filters)
+  let matched = filterRows(listRows(key), filters)
+  if (key === 'delivery') {
+    // 同一份档案被撤回后，旧档的待办不再出现在待办清单里；
+    // 历史回执仍按原档号保留，只隐藏已撤回且未签收的待办。
+    matched = matched.filter((row) => String(row.status) !== '已撤回')
+  }
   return { items: matched, total: matched.length, page: 1, size: matched.length }
 }
 
@@ -45,6 +56,13 @@ export function createEntry(key: string, values: Record<string, string>): Action
     abnormal: false,
   }
   saveRows(key, [...rows, entry])
+  if (key === 'archive') {
+    // 登记资料归档就按所选区段落一条交付待办，交接工作台能立即核对。
+    onArchiveRegistered(entry)
+  }
+  if (key === 'handover') {
+    linkHandoverTodos(entry)
+  }
   return { ok: true, message: `${meta.entity}已登记` }
 }
 
@@ -73,9 +91,25 @@ export function runAction(key: string, id: number, action: string): ActionResult
     pending: target !== lastStatus && target !== '已确认',
     abnormal: NEGATIVE_ACTIONS.some((verb) => action.startsWith(verb)),
   }
+
+  // 巡线交接确认前必须核对交付档案：已撤回的原档不能拿来完成交接。
+  if (key === 'handover' && action === '确认交接' && String(rows[index].status) !== '已确认') {
+    const check = evaluateHandover(rows[index], listRows('delivery'), listRows('archive'))
+    if (!check.ok) {
+      return { ok: false, message: `交接未完成：${check.blockers.join('；')}` }
+    }
+    updated['确认时间'] = formatTimestamp()
+  }
+
   const next = [...rows]
   next[index] = updated
   saveRows(key, next)
+
+  // 资料归档的登记/撤回要同步生成或撤回档案交付待办。
+  if (key === 'archive') {
+    if (target === '已确认') onArchiveRegistered(updated)
+    if (target === '已撤回') onArchiveWithdrawn(updated, `归档员撤回档案 ${updated['档案编号'] ?? ''}`)
+  }
   return { ok: true, message: `${meta.entity}已${action}，当前状态「${target}」` }
 }
 

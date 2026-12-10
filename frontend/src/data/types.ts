@@ -18,6 +18,8 @@ export type ModuleMeta = {
   actions: string[]
   actionTargets: Record<string, string>
   hold?: { action: string; source: string; match_field: string; source_status: string; message: string } | null
+  /** 只看不写的数据视图（如签收回执），不提供通用登记与动作按钮。 */
+  viewOnly?: boolean
   metrics: string[]
 }
 

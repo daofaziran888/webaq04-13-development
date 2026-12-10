@@ -6,14 +6,27 @@
         <p class="page-desc">{{ meta.desc }}</p>
       </div>
       <div class="page-actions">
-        <button class="btn primary" data-testid="open-create" type="button" @click="openCreate">
+        <button
+          v-if="!meta.viewOnly"
+          class="btn primary"
+          data-testid="open-create"
+          type="button"
+          @click="openCreate"
+        >
           登记{{ meta.entity }}
         </button>
-        <button class="btn" data-testid="export" type="button" @click="exportRows">
+        <button v-if="!meta.viewOnly" class="btn" data-testid="export" type="button" @click="exportRows">
           导出{{ meta.name }}清单
         </button>
       </div>
     </header>
+
+    <DeliveryBoard
+      v-if="meta.key === 'handover' || meta.key === 'delivery' || boardArchiveNo || boardHandoverId"
+      :archive-no="boardArchiveNo"
+      :handover-id="boardHandoverId"
+      :title="meta.key === 'handover' ? '巡线交接工作台' : '档案交付核对'"
+    />
 
     <div class="stat-row">
       <article v-for="item in stats" :key="item.label" class="stat-card">
@@ -42,14 +55,14 @@
         <tr>
           <th v-for="column in meta.fields" :key="column">{{ column }}</th>
           <th>当前状态</th>
-          <th>可执行动作</th>
+          <th v-if="!meta.viewOnly">可执行动作</th>
         </tr>
       </thead>
       <tbody>
         <tr v-for="row in rows" :key="String(row.id)" :data-testid="`row-${row.id}`" :data-status="String(row.status)">
           <td v-for="column in meta.fields" :key="column">{{ row[column] ?? '—' }}</td>
           <td>{{ row.status }}</td>
-          <td class="row-actions">
+          <td v-if="!meta.viewOnly" class="row-actions">
             <button
               v-for="action in meta.actions"
               :key="action"
@@ -60,23 +73,63 @@
             >
               {{ action }}
             </button>
+            <button
+              v-if="meta.key === 'handover' && row.status !== '已确认'"
+              class="link"
+              type="button"
+              :data-testid="`confirm-handover-${row.id}`"
+              @click="runAction('确认交接', row)"
+            >
+              核对并确认交接
+            </button>
+            <button
+              v-if="meta.key === 'archive' || meta.key === 'handover'"
+              class="link"
+              type="button"
+              :data-testid="`open-delivery-${row.id}`"
+              @click="openDelivery(row)"
+            >
+              档案交付
+            </button>
           </td>
         </tr>
         <tr v-if="!rows.length">
-          <td :colspan="meta.fields.length + 2" class="empty-state">
+          <td :colspan="meta.fields.length + (meta.viewOnly ? 1 : 2)" class="empty-state">
             暂无{{ meta.name }}数据，可先登记{{ meta.entity }}
           </td>
         </tr>
       </tbody>
     </table></div>
 
-    <div v-if="showCreate" class="modal-backdrop" data-testid="create-modal">
+    <div v-if="showCreate && !meta.viewOnly" class="modal-backdrop" data-testid="create-modal">
       <form class="modal" @submit.prevent="submitCreate">
         <h3>登记{{ meta.entity }}</h3>
         <label v-for="field in meta.fields" :key="field" class="create-field">
           <span>{{ field }}</span>
-          <input v-model="createValues[field]" :data-testid="`create-${field}`" :required="meta.fields.slice(0, 3).includes(field)" />
+          <select
+            v-if="field === segmentField"
+            v-model="createValues[field]"
+            :data-testid="`create-${field}`"
+            required
+          >
+            <option value="">选择区段</option>
+            <option v-for="item in segmentOptions" :key="item.id" :value="String(item['区段编号'])">
+              {{ item['区段编号'] }}
+            </option>
+          </select>
+          <input
+            v-else
+            v-model="createValues[field]"
+            :data-testid="`create-${field}`"
+            :list="field === archiveNumberField ? 'archive-options' : undefined"
+            :required="meta.fields.slice(0, 3).includes(field)"
+          />
         </label>
+        <datalist id="archive-options">
+          <option v-for="item in archiveOptions" :key="item.id" :value="String(item['档案编号'])">
+            {{ item['档案编号'] }} · {{ item['区段编号'] }}
+          </option>
+        </datalist>
         <div class="page-actions">
           <button class="btn" type="button" @click="showCreate = false">取消</button>
           <button class="btn primary" data-testid="submit-create" type="submit" :disabled="creating">
@@ -94,7 +147,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 
 import {
   createEntry,
@@ -103,7 +156,9 @@ import {
   moduleMeta,
   runAction as applyAction,
 } from '@/api/local-service'
+import { listRows } from '@/data/local-store'
 import type { EntryRow } from '@/data/types'
+import DeliveryBoard from './DeliveryBoard.vue'
 
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
@@ -115,6 +170,16 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const boardArchiveNo = ref('')
+const boardHandoverId = ref<string | number | null>(null)
+const segmentField = meta.fields.includes('区段编号') ? '区段编号' : ''
+const archiveNumberField = meta.fields.includes('档号') ? '档号' : ''
+const segmentOptions = computed(() =>
+  listRows('segment').filter((row) => String(row.status) !== '已撤回'),
+)
+const archiveOptions = computed(() =>
+  listRows('archive').filter((row) => String(row.status) !== '已撤回'),
+)
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
   { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
@@ -142,6 +207,18 @@ async function exportRows() {
   } catch (error) {
     errorMessage.value = error instanceof Error ? error.message : '导出失败'
   }
+}
+
+async function openDelivery(row: EntryRow) {
+  if (meta.key === 'archive') {
+    boardArchiveNo.value = String(row['档案编号'] ?? '')
+    boardHandoverId.value = null
+  } else {
+    boardArchiveNo.value = ''
+    boardHandoverId.value = row.id
+  }
+  await nextTick()
+  document.querySelector('.delivery-board')?.scrollIntoView({ block: 'start' })
 }
 
 function openCreate() {

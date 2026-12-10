@@ -8,10 +8,18 @@ function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
 }
 
+function hasStorage(): boolean {
+  return typeof window !== 'undefined' && !!window.localStorage
+}
+
+// 没有浏览器存储时（例如纯 Node 里跑规则）用内存副本兜底。
+let memory: Record<string, EntryRow[]> | null = null
+
 function readStorage(): Record<string, EntryRow[]> {
   const fallback = clone(SEED_ROWS)
-  if (typeof window === 'undefined' || !window.localStorage) {
-    return fallback
+  if (!hasStorage()) {
+    if (memory === null) memory = fallback
+    return memory
   }
   const raw = window.localStorage.getItem(STORAGE_KEY)
   if (!raw) {
@@ -27,13 +35,10 @@ function readStorage(): Record<string, EntryRow[]> {
   }
 }
 
-let cache: Record<string, EntryRow[]> | null = null
-
+// 每次都从 localStorage 读最新值：多个标签页共用一份数据，
+// 不能拿旧快照把别的页刚生成的签收回执或撤回结果覆盖掉。
 export function allRows(): Record<string, EntryRow[]> {
-  if (cache === null) {
-    cache = readStorage()
-  }
-  return cache
+  return readStorage()
 }
 
 export function listRows(key: string): EntryRow[] {
@@ -41,11 +46,13 @@ export function listRows(key: string): EntryRow[] {
 }
 
 export function saveRows(key: string, rows: EntryRow[]): void {
-  const next = { ...allRows(), [key]: rows }
-  cache = next
-  if (typeof window !== 'undefined' && window.localStorage) {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
+  // 只替换本模块，其他模块保留存储里的最新内容。
+  const next = { ...readStorage(), [key]: rows }
+  if (!hasStorage()) {
+    memory = next
+    return
   }
+  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
 }
 
 export function resetRows(key: string): EntryRow[] {
@@ -56,4 +63,9 @@ export function resetRows(key: string): EntryRow[] {
 
 export function storageKey(): string {
   return STORAGE_KEY
+}
+
+/** 兼容旧调用：数据不再走模块级缓存，这里只清内存兜底副本。 */
+export function dropCache(): void {
+  memory = null
 }
